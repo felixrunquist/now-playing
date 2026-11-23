@@ -6,6 +6,8 @@
 #include <unistd.h>
 
 extern void MRMediaRemoteGetNowPlayingInfo(dispatch_queue_t, void (^)(CFDictionaryRef));
+extern void MRMediaRemoteGetNowPlayingClient(dispatch_queue_t, void (^)(CFTypeRef));
+extern CFStringRef MRNowPlayingClientGetBundleIdentifier(CFTypeRef);
 extern Boolean MRMediaRemoteSendCommand(uint32_t, CFDictionaryRef);
 
 static void str(CFDictionaryRef d, const char *key) {
@@ -34,6 +36,16 @@ __attribute__((constructor)) static void go(void) {
         str(d, "kMRMediaRemoteNowPlayingInfoTitle");
         str(d, "kMRMediaRemoteNowPlayingInfoArtist");
         printf("%d\n", playing);
+        // bundle id of the playing app (empty when unknown)
+        static char bundle[256];
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        MRMediaRemoteGetNowPlayingClient(q, ^(CFTypeRef client) {
+            CFStringRef id = client ? MRNowPlayingClientGetBundleIdentifier(client) : NULL;
+            if (id) CFStringGetCString(id, bundle, sizeof bundle, kCFStringEncodingUTF8);
+            dispatch_semaphore_signal(sem);
+        });
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+        printf("%s\n", bundle);
         const char *path = getenv("NP_ART");
         CFDataRef art = d ? CFDictionaryGetValue(d, CFSTR("kMRMediaRemoteNowPlayingInfoArtworkData")) : NULL;
         if (path && art && CFGetTypeID(art) == CFDataGetTypeID()) {

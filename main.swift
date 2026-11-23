@@ -19,7 +19,7 @@ let playButton = IconView()
 let skipButton = IconView()
 let label = LabelView()
 var lastArt: NSImage?
-var last: (text: String, playing: Bool, art: NSImage?)?
+var last: (text: String, playing: Bool, art: NSImage?, bundle: String)?
 var collapsed = UserDefaults.standard.bool(forKey: "collapsed")
 let pad: CGFloat = 8
 
@@ -42,7 +42,7 @@ func runHelper(_ env: [String: String]) -> String {
     return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
 }
 
-func fetch() -> (text: String, playing: Bool, art: NSImage?)? {
+func fetch() -> (text: String, playing: Bool, art: NSImage?, bundle: String)? {
     try? FileManager.default.removeItem(atPath: artPath)
     let lines = runHelper(["NP_ART": artPath]).components(separatedBy: "\n")
     guard lines.count >= 3, !lines[0].isEmpty else { return nil }
@@ -50,7 +50,7 @@ func fetch() -> (text: String, playing: Bool, art: NSImage?)? {
     if text.count > maxLen { text = String(text.prefix(maxLen - 1)) + "…" }
     let art = lines.contains("art") ? NSImage(contentsOfFile: artPath) : nil
     art?.size = NSSize(width: 18, height: 18)
-    return (text, lines[2] == "1", art)
+    return (text, lines[2] == "1", art, lines[3] == "art" ? "" : lines[3])
 }
 
 func symbol(_ name: String) -> NSImage? {
@@ -107,6 +107,13 @@ func collapseTitle() -> NSAttributedString {
     collapsed ? titled("arrow.up.left.and.arrow.down.right", "Expand") : titled("arrow.down.right.and.arrow.up.left", "Collapse")
 }
 
+func updateOpenItem() {
+    let url = last.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.bundle) }
+    let name = url.map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") }
+    openMenuItem.attributedTitle = titled("arrow.up.forward.app", name.map { "Open \($0)" } ?? "Open player")
+    openMenuItem.isEnabled = url != nil
+}
+
 func update() {
     let gen = generation
     DispatchQueue.global().async {
@@ -116,6 +123,7 @@ func update() {
             if Date() >= holdPlayingUntil { isPlaying = r?.playing == true }
             playButton.image = symbol(isPlaying ? "pause.fill" : "play.fill")
             last = r
+            updateOpenItem()
             if let art = r?.art { lastArt = art }
             layout()
         }
@@ -145,6 +153,10 @@ class Actions: NSObject {
     }
     @objc func next() { send(cmdNext) }
     @objc func prev() { send(cmdPrev) }
+    @objc func openPlayer() {
+        guard let b = last?.bundle, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: b) else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: .init())
+    }
     @objc func collapse() {
         collapsed.toggle()
         UserDefaults.standard.set(collapsed, forKey: "collapsed")
@@ -178,9 +190,14 @@ item.button?.target = actions
 item.button?.action = #selector(Actions.clicked)
 
 let menu = NSMenu()
+menu.autoenablesItems = false
 let prevMenuItem = menu.addItem(withTitle: "Previous", action: #selector(Actions.prev), keyEquivalent: "")
 prevMenuItem.target = actions
 prevMenuItem.attributedTitle = titled("backward.fill", "Previous")
+let openMenuItem = menu.addItem(withTitle: "", action: #selector(Actions.openPlayer), keyEquivalent: "")
+openMenuItem.target = actions
+openMenuItem.attributedTitle = titled("arrow.up.forward.app", "Open player")
+openMenuItem.isEnabled = false
 let collapseMenuItem = menu.addItem(withTitle: "", action: #selector(Actions.collapse), keyEquivalent: "")
 collapseMenuItem.target = actions
 collapseMenuItem.attributedTitle = collapseTitle()
