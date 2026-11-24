@@ -19,13 +19,14 @@ let playButton = IconView()
 let skipButton = IconView()
 let label = LabelView()
 var lastArt: NSImage?
-var last: (text: String, playing: Bool, art: NSImage?, bundle: String)?
+var last: (text: String, playing: Bool, art: NSImage?, bundle: String, elapsed: Double, duration: Double, ts: Double)?
 var collapsed = UserDefaults.standard.bool(forKey: "collapsed")
 let pad: CGFloat = 8
 
 // MediaRemote command ids
 let cmdPlay = 0, cmdPause = 1, cmdNext = 4, cmdPrev = 5
 var isPlaying = false
+var dragging = false
 var holdPlayingUntil = Date()  // after a toggle, ignore polled play state while the player catches up
 var generation = 0  // bumped on every command so older, in-flight polls are ignored
 
@@ -42,15 +43,15 @@ func runHelper(_ env: [String: String]) -> String {
     return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
 }
 
-func fetch() -> (text: String, playing: Bool, art: NSImage?, bundle: String)? {
+func fetch() -> (text: String, playing: Bool, art: NSImage?, bundle: String, elapsed: Double, duration: Double, ts: Double)? {
     try? FileManager.default.removeItem(atPath: artPath)
     let lines = runHelper(["NP_ART": artPath]).components(separatedBy: "\n")
-    guard lines.count >= 3, !lines[0].isEmpty else { return nil }
+    guard lines.count >= 7, !lines[0].isEmpty else { return nil }
     var text = lines[1].isEmpty ? lines[0] : "\(lines[1]) – \(lines[0])"
     if text.count > maxLen { text = String(text.prefix(maxLen - 1)) + "…" }
     let art = lines.contains("art") ? NSImage(contentsOfFile: artPath) : nil
     art?.size = NSSize(width: 18, height: 18)
-    return (text, lines[2] == "1", art, lines[3] == "art" ? "" : lines[3])
+    return (text, lines[2] == "1", art, lines[3], Double(lines[4]) ?? 0, Double(lines[5]) ?? 0, Double(lines[6]) ?? 0)
 }
 
 func symbol(_ name: String) -> NSImage? {
@@ -114,6 +115,35 @@ func updateOpenItem() {
     openMenuItem.isEnabled = url != nil
 }
 
+// Live position: the elapsed value was recorded at `ts`, and keeps advancing while playing.
+func position() -> Double {
+    guard let l = last else { return 0 }
+    let p = l.elapsed + (isPlaying ? Date().timeIntervalSince1970 - l.ts : 0)
+    return min(max(p, 0), l.duration)
+}
+
+func fmt(_ t: Double) -> String { String(format: "%d:%02d", Int(t) / 60, Int(t) % 60) }
+
+func refreshProgress() {
+    let ok = (last?.duration ?? 0) > 0
+    progressSlider.isEnabled = ok
+    guard ok, !dragging, let l = last else { return }
+    progressSlider.maxValue = l.duration
+    progressSlider.doubleValue = position()
+    elapsedLabel.stringValue = fmt(position())
+    durationLabel.stringValue = fmt(l.duration)
+}
+
+func seek(_ t: Double) {
+    generation += 1
+    last?.elapsed = t
+    last?.ts = Date().timeIntervalSince1970
+    DispatchQueue.global().async {
+        _ = runHelper(["NP_SEEK": String(t)])
+        DispatchQueue.main.async { update() }
+    }
+}
+
 func update() {
     let gen = generation
     DispatchQueue.global().async {
@@ -124,6 +154,7 @@ func update() {
             playButton.image = symbol(isPlaying ? "pause.fill" : "play.fill")
             last = r
             updateOpenItem()
+            refreshProgress()
             if let art = r?.art { lastArt = art }
             layout()
         }
@@ -142,8 +173,34 @@ func send(_ cmd: Int) {
     }
 }
 
-class Actions: NSObject {
+let mainMenu = NSMenu()
+
+class Actions: NSObject, NSMenuDelegate {
+    var timer: Timer?
+    // The timer runs in .common mode so it keeps firing while the menu is open.
+    func menuWillOpen(_ menu: NSMenu) {
+        update()
+        var n = 0
+        timer = Timer(timeInterval: 0.5, repeats: true) { _ in
+            n += 1
+            if n % 4 == 0 { update() }
+            refreshProgress()
+        }
+        RunLoop.main.add(timer!, forMode: .common)
+        refreshProgress()
+    }
+    func menuDidClose(_ menu: NSMenu) { timer?.invalidate(); dragging = false }
+    @objc func sliderMoved() {
+        let t = progressSlider.doubleValue
+        elapsedLabel.stringValue = fmt(t)
+        dragging = true
+        if NSApp.currentEvent?.type == .leftMouseUp { dragging = false; seek(t) }
+    }
     @objc func toggle() {
+        // rebase the position so it stops (or resumes) advancing from now
+        let now = position()  // read before writing: position() reads `last`
+        last?.elapsed = now
+        last?.ts = Date().timeIntervalSince1970
         // flip the icon right away, the poll confirms it later
         let cmd = isPlaying ? cmdPause : cmdPlay
         isPlaying.toggle()
@@ -169,7 +226,7 @@ class Actions: NSObject {
         let x = b.convert(b.window!.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil).x
         if !skipButton.isHidden && x >= skipButton.frame.minX { next() }
         else if !playButton.isHidden && x >= playButton.frame.minX { toggle() }
-        else { menu.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 5), in: b) }
+        else { mainMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 5), in: b) }
     }
 }
 let actions = Actions()
@@ -189,20 +246,41 @@ item.button!.addSubview(label)
 item.button?.target = actions
 item.button?.action = #selector(Actions.clicked)
 
-let menu = NSMenu()
-menu.autoenablesItems = false
-let prevMenuItem = menu.addItem(withTitle: "Previous", action: #selector(Actions.prev), keyEquivalent: "")
+mainMenu.delegate = actions
+mainMenu.autoenablesItems = false
+// Progress row: slider on top, elapsed / duration below
+let progressSlider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: actions, action: #selector(Actions.sliderMoved))
+progressSlider.isContinuous = true
+progressSlider.controlSize = .small
+progressSlider.isEnabled = false
+let elapsedLabel = NSTextField(labelWithString: "0:00")
+let durationLabel = NSTextField(labelWithString: "0:00")
+for l in [elapsedLabel, durationLabel] {
+    l.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+    l.textColor = .secondaryLabelColor
+}
+durationLabel.alignment = .right
+let progressView = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 38))
+progressSlider.frame = NSRect(x: 14, y: 17, width: 212, height: 16)
+elapsedLabel.frame = NSRect(x: 14, y: 3, width: 60, height: 13)
+durationLabel.frame = NSRect(x: 166, y: 3, width: 60, height: 13)
+for v in [progressSlider, elapsedLabel, durationLabel] as [NSView] { progressView.addSubview(v) }
+let progressItem = NSMenuItem()
+progressItem.view = progressView
+mainMenu.addItem(progressItem)
+mainMenu.addItem(.separator())
+let prevMenuItem = mainMenu.addItem(withTitle: "Previous", action: #selector(Actions.prev), keyEquivalent: "")
 prevMenuItem.target = actions
 prevMenuItem.attributedTitle = titled("backward.fill", "Previous")
-let openMenuItem = menu.addItem(withTitle: "", action: #selector(Actions.openPlayer), keyEquivalent: "")
+let openMenuItem = mainMenu.addItem(withTitle: "", action: #selector(Actions.openPlayer), keyEquivalent: "")
 openMenuItem.target = actions
 openMenuItem.attributedTitle = titled("arrow.up.forward.app", "Open player")
 openMenuItem.isEnabled = false
-let collapseMenuItem = menu.addItem(withTitle: "", action: #selector(Actions.collapse), keyEquivalent: "")
+let collapseMenuItem = mainMenu.addItem(withTitle: "", action: #selector(Actions.collapse), keyEquivalent: "")
 collapseMenuItem.target = actions
 collapseMenuItem.attributedTitle = collapseTitle()
-menu.addItem(.separator())
-let quit = menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+mainMenu.addItem(.separator())
+let quit = mainMenu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 quit.attributedTitle = titled("xmark", "Quit")
 
 Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in update() }

@@ -8,6 +8,7 @@
 extern void MRMediaRemoteGetNowPlayingInfo(dispatch_queue_t, void (^)(CFDictionaryRef));
 extern void MRMediaRemoteGetNowPlayingClient(dispatch_queue_t, void (^)(CFTypeRef));
 extern CFStringRef MRNowPlayingClientGetBundleIdentifier(CFTypeRef);
+extern void MRMediaRemoteSetElapsedTime(double);
 extern Boolean MRMediaRemoteSendCommand(uint32_t, CFDictionaryRef);
 
 static void str(CFDictionaryRef d, const char *key) {
@@ -19,8 +20,21 @@ static void str(CFDictionaryRef d, const char *key) {
     CFRelease(k);
 }
 
+static double num(CFDictionaryRef d, CFStringRef key) {
+    double v = 0;
+    CFNumberRef n = d ? CFDictionaryGetValue(d, key) : NULL;
+    if (n && CFGetTypeID(n) == CFNumberGetTypeID()) CFNumberGetValue(n, kCFNumberDoubleType, &v);
+    return v;
+}
+
 __attribute__((constructor)) static void go(void) {
     const char *cmd = getenv("NP_CMD");
+    const char *seek = getenv("NP_SEEK");
+    if (seek) {
+        MRMediaRemoteSetElapsedTime(atof(seek));
+        usleep(300000);
+        exit(0);
+    }
     if (cmd) {
         MRMediaRemoteSendCommand(atoi(cmd), NULL);
         usleep(300000);
@@ -46,6 +60,10 @@ __attribute__((constructor)) static void go(void) {
         });
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
         printf("%s\n", bundle);
+        // elapsed seconds, duration, and the unix time the elapsed value was recorded
+        CFDateRef ts = d ? CFDictionaryGetValue(d, CFSTR("kMRMediaRemoteNowPlayingInfoTimestamp")) : NULL;
+        double unix = ts && CFGetTypeID(ts) == CFDateGetTypeID() ? CFDateGetAbsoluteTime(ts) + kCFAbsoluteTimeIntervalSince1970 : 0;
+        printf("%f\n%f\n%f\n", num(d, CFSTR("kMRMediaRemoteNowPlayingInfoElapsedTime")), num(d, CFSTR("kMRMediaRemoteNowPlayingInfoDuration")), unix);
         const char *path = getenv("NP_ART");
         CFDataRef art = d ? CFDictionaryGetValue(d, CFSTR("kMRMediaRemoteNowPlayingInfoArtworkData")) : NULL;
         if (path && art && CFGetTypeID(art) == CFDataGetTypeID()) {
