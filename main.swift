@@ -122,10 +122,14 @@ func position() -> Double {
     return min(max(p, 0), l.duration)
 }
 
-func fmt(_ t: Double) -> String { String(format: "%d:%02d", Int(t) / 60, Int(t) % 60) }
+func fmt(_ t: Double) -> String {
+    let s = t.isFinite ? Int(min(max(t, 0), 359_999)) : 0  // Int(nan/inf) traps
+    return String(format: "%d:%02d", s / 60, s % 60)
+}
 
 func refreshProgress() {
-    let ok = (last?.duration ?? 0) > 0
+    let d = last?.duration ?? 0
+    let ok = d.isFinite && d > 0
     progressSlider.isEnabled = ok
     guard ok, !dragging, let l = last else { return }
     progressSlider.maxValue = l.duration
