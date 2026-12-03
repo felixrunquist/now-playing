@@ -1,8 +1,11 @@
 # Now Playing
+<center><img alt="Icon" src="./docs/icon.png" width="200" height="200"/></center>
+
 A simple, low-overhead menu bar app that shows what's playing on your Mac. 
 
 ![Screenshot of desktop with the menu bar](./docs/screenshot-desktop.png)
 ![Screenshot of menu bar app](./docs/screenshot.png)
+![Screenshot of expanded menu bar app](./docs/screenshot-expanded.png)
 
 Born out of frustration with the Mac's default "Now Playing" app which hides what's playing behind a click, this menu bar app displays what's playing directly on the menu bar. 
 
